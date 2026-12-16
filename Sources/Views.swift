@@ -1,0 +1,204 @@
+import SwiftUI
+import SwiftData
+
+let cream = Color(UIColor { $0.userInterfaceStyle == .dark
+    ? UIColor(red: 0.13, green: 0.10, blue: 0.14, alpha: 1)
+    : UIColor(red: 1.0, green: 0.95, blue: 0.96, alpha: 1) })
+
+struct HomeView: View {
+    @Environment(\.modelContext) private var context
+    @Query(sort: \TodoItem.order) private var items: [TodoItem]
+    @Query(sort: \Category.name) private var categories: [Category]
+    @State private var search = ""
+    @State private var filter: Category?
+    @State private var sort = 0
+    @State private var editing: TodoItem?
+    @State private var showCategories = false
+
+    private var shown: [TodoItem] {
+        let list = items.filter {
+            (filter == nil || $0.category == filter) &&
+            (search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) || $0.note.localizedCaseInsensitiveContains(search))
+        }
+        switch sort {
+        case 1: return list.sorted { ($0.due ?? .distantFuture) < ($1.due ?? .distantFuture) }
+        case 2: return list.sorted { $0.priority > $1.priority }
+        default: return list
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Picker("分類", selection: $filter) {
+                    Text("🌈 全部").tag(Category?.none)
+                    ForEach(categories) { Text("\($0.emoji) \($0.name)").tag(Optional($0)) }
+                }
+                section("🌸 待完成", shown.filter { !$0.done }, movable: sort == 0 && filter == nil && search.isEmpty)
+                section("🎉 已完成", shown.filter { $0.done }, movable: false)
+            }
+            .scrollContentBackground(.hidden)
+            .background(cream)
+            .overlay {
+                if items.isEmpty {
+                    ContentUnavailableView("還沒有待辦 🐣", systemImage: "heart", description: Text("按右上角 ＋ 新增"))
+                        .allowsHitTesting(false)
+                }
+            }
+            .navigationTitle("萌萌待辦")
+            .searchable(text: $search, prompt: "搜尋待辦")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { EditButton() }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Menu {
+                        Picker("排序", selection: $sort) {
+                            Text("手動").tag(0)
+                            Text("到期日").tag(1)
+                            Text("優先級").tag(2)
+                        }
+                        Button("管理分類") { showCategories = true }
+                    } label: { Image(systemName: "ellipsis.circle") }
+                    Button { editing = TodoItem() } label: { Image(systemName: "plus.circle.fill") }
+                }
+            }
+            .sheet(item: $editing) { EditView(item: $0) }
+            .sheet(isPresented: $showCategories, onDismiss: { filter = nil }) { CategoryView() }
+        }
+    }
+
+    private func section(_ title: String, _ list: [TodoItem], movable: Bool) -> some View {
+        Section(title) {
+            ForEach(list) { item in row(item) }
+                .onDelete { offsets in
+                    for i in offsets {
+                        Reminder.cancel(list[i])
+                        context.delete(list[i])
+                    }
+                }
+                .onMove(perform: movable ? { from, to in
+                    var moved = list
+                    moved.move(fromOffsets: from, toOffset: to)
+                    for (i, item) in moved.enumerated() { item.order = Double(i) }
+                } : nil)
+        }
+    }
+
+    private func row(_ item: TodoItem) -> some View {
+        HStack(spacing: 12) {
+            Button {
+                withAnimation { item.done.toggle() }
+                Reminder.update(item)
+            } label: {
+                Image(systemName: item.done ? "heart.fill" : "heart").font(.title2)
+            }
+            .buttonStyle(.borderless)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(item.title).strikethrough(item.done)
+                HStack {
+                    Text(["🟢 低", "🟡 中", "🔴 高"][item.priority])
+                    if let c = item.category { Text("\(c.emoji) \(c.name)") }
+                    if let due = item.due {
+                        Text(due, format: .dateTime.month().day().hour().minute())
+                            .foregroundStyle(!item.done && due < Date() ? Color.red : Color.secondary)
+                    }
+                }
+                .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { editing = item }
+    }
+}
+
+struct EditView: View {
+    @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
+    @Query(sort: \Category.name) private var categories: [Category]
+    let item: TodoItem
+    @State private var title = ""
+    @State private var note = ""
+    @State private var priority = 1
+    @State private var category: Category?
+    @State private var hasDue = false
+    @State private var due = Date().addingTimeInterval(3600)
+    @State private var remind = true
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("要做什麼呢？", text: $title)
+                TextField("備註", text: $note, axis: .vertical)
+                Picker("優先級", selection: $priority) {
+                    Text("低").tag(0)
+                    Text("中").tag(1)
+                    Text("高").tag(2)
+                }
+                Picker("分類", selection: $category) {
+                    Text("無").tag(Category?.none)
+                    ForEach(categories) { Text("\($0.emoji) \($0.name)").tag(Optional($0)) }
+                }
+                Toggle("設定到期日", isOn: $hasDue)
+                if hasDue {
+                    DatePicker("到期時間", selection: $due)
+                    Toggle("到期時提醒我", isOn: $remind)
+                }
+            }
+            .navigationTitle("待辦內容")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("儲存", action: save)
+                        .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            .onAppear {
+                guard !item.title.isEmpty else { return }
+                title = item.title; note = item.note; priority = item.priority
+                category = item.category; hasDue = item.due != nil
+                due = item.due ?? due; remind = item.remind
+            }
+        }
+    }
+
+    private func save() {
+        let isNew = item.title.isEmpty
+        if isNew { context.insert(item) }
+        item.title = title; item.note = note; item.priority = priority
+        item.category = category
+        item.due = hasDue ? due : nil
+        item.remind = hasDue && remind
+        Reminder.update(item)
+        dismiss()
+    }
+}
+
+struct CategoryView: View {
+    @Environment(\.modelContext) private var context
+    @Query(sort: \Category.name) private var categories: [Category]
+    @State private var name = ""
+    @State private var emoji = "⭐️"
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("新增分類") {
+                    Picker("圖示", selection: $emoji) {
+                        ForEach(["⭐️", "💼", "🏠", "🛒", "📚", "💪", "🐱"], id: \.self) { Text($0) }
+                    }
+                    TextField("分類名稱", text: $name)
+                    Button("加入") {
+                        context.insert(Category(name: name, emoji: emoji))
+                        name = ""
+                    }
+                    .disabled(name.isEmpty)
+                }
+                Section("我的分類（左滑刪除）") {
+                    ForEach(categories) { Text("\($0.emoji) \($0.name)") }
+                        .onDelete { for i in $0 { context.delete(categories[i]) } }
+                }
+            }
+            .navigationTitle("分類")
+        }
+    }
+}
