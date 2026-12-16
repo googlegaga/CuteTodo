@@ -136,8 +136,9 @@ struct CalendarSync: ViewModifier {
             .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged).receive(on: RunLoop.main)) { _ in sync() }
             .alert("行事曆刪除了 \(missing.count) 筆行程", isPresented: Binding(get: { !missing.isEmpty }, set: { _ in })) {
                 Button("App 也刪除", role: .destructive) {
-                    for item in missing { Reminder.cancel(item); context.delete(item) }
+                    let gone = missing
                     missing = []
+                    drop(gone)
                 }
                 Button("保留在 App") {
                     for item in missing { item.sync = false; item.eventID = nil }
@@ -148,7 +149,7 @@ struct CalendarSync: ViewModifier {
                 Button("兩邊都刪除", role: .destructive) { remove(both: true) }
                 Button("只刪除 App") { remove(both: false) }
                 Button("取消", role: .cancel) {}
-            } message: { Text(deleting?.title ?? "") }
+            } message: { Text("刪除後無法復原") }
     }
 
     private func sync() {
@@ -156,14 +157,27 @@ struct CalendarSync: ViewModifier {
     }
 
     private func remove(both: Bool) {
-        guard let item = deleting, let id = item.eventID else { return }
-        CalSync.ignored.append(id)
-        if both, let event = CalSync.store.event(withIdentifier: id) {
-            try? CalSync.store.remove(event, span: .thisEvent)
-        }
-        Reminder.cancel(item)
-        context.delete(item)
+        guard let item = deleting else { return }
         deleting = nil
+        if let id = item.eventID {
+            CalSync.ignored.append(id)
+            item.sync = false
+            if both, let event = CalSync.store.event(withIdentifier: id) {
+                try? CalSync.store.remove(event, span: .thisEvent)
+            }
+        }
+        drop([item])
+    }
+
+    // 等確認視窗關閉後再刪除，避免畫面讀到已刪除的資料
+    private func drop(_ gone: [TodoItem]) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            for item in gone where !item.isDeleted {
+                Reminder.cancel(item)
+                context.delete(item)
+            }
+            try? context.save()
+        }
     }
 }
 
@@ -275,5 +289,6 @@ struct PickView: View {
             Reminder.cancel(item)
             context.delete(item)
         }
+        try? context.save()
     }
 }
