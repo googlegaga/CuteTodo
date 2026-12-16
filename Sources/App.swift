@@ -31,21 +31,27 @@ enum Reminder {
         schedule(item.uid + "-end", "⌛️ 期限到了", item.title, item.end)
     }
     private static func schedule(_ id: String, _ head: String, _ body: String, _ date: Date?) {
-        guard let date, date > Date() else { return }
+        guard let raw = date else { return }
+        let date = Date(timeIntervalSinceReferenceDate: (raw.timeIntervalSinceReferenceDate / 60).rounded(.down) * 60)
+        guard date > Date() else { return }
         let center = UNUserNotificationCenter.current()
         center.requestAuthorization(options: [.alert, .sound]) { ok, _ in
             guard ok else { return }
-            let content = UNMutableNotificationContent()
-            content.title = head
-            content.body = body
-            content.sound = .default
-            let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date)
-            let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
-            center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
+                let content = UNMutableNotificationContent()
+                content.title = head
+                content.body = body
+                content.sound = UNNotificationSound(named: UNNotificationSoundName("ring.wav"))
+                content.userInfo = ["base": id]
+                let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+                let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
+                center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
         }
     }
+    static func ids(_ base: String) -> [String] {
+        [base] + (0..<6).map { "\(base)#\($0)" }
+    }
     static func cancel(_ item: TodoItem) {
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [item.uid, item.uid + "-end"])
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids(item.uid) + ids(item.uid + "-end"))
     }
 }
 
@@ -53,6 +59,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
         return true
+    }
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
+        if let base = response.notification.request.content.userInfo["base"] as? String {
+            center.removePendingNotificationRequests(withIdentifiers: Reminder.ids(base))
+        }
+        done()
     }
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler handler: @escaping (UNNotificationPresentationOptions) -> Void) {
         handler([.banner, .sound])

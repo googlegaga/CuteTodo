@@ -87,7 +87,7 @@ struct SettingsView: View {
                 Text("使用 AI 時，你說的文字和分類名稱會傳給 Google。請勿說出敏感資料。")
                     .font(.caption)
             }
-            .navigationTitle("AI 設定")
+            .navigationTitle("設定")
             .toolbar { Button("完成") { dismiss() } }
         }
     }
