@@ -15,6 +15,7 @@ import UserNotifications
     var note: String = ""
     var done: Bool = false
     var due: Date?
+    var end: Date?
     var remind: Bool = false
     var priority: Int = 1
     var order: Double = Date().timeIntervalSince1970
@@ -25,22 +26,26 @@ import UserNotifications
 enum Reminder {
     static func update(_ item: TodoItem) {
         cancel(item)
-        guard item.remind, !item.done, let due = item.due, due > Date() else { return }
-        let id = item.uid, title = item.title
+        guard item.remind, !item.done else { return }
+        schedule(item.uid, "⏰ 時間到囉", item.title, item.due)
+        schedule(item.uid + "-end", "⌛️ 期限到了", item.title, item.end)
+    }
+    private static func schedule(_ id: String, _ head: String, _ body: String, _ date: Date?) {
+        guard let date, date > Date() else { return }
         let center = UNUserNotificationCenter.current()
         center.requestAuthorization(options: [.alert, .sound]) { ok, _ in
             guard ok else { return }
             let content = UNMutableNotificationContent()
-            content.title = "⏰ 該做事囉"
-            content.body = title
+            content.title = head
+            content.body = body
             content.sound = .default
-            let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: due)
+            let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date)
             let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
             center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
         }
     }
     static func cancel(_ item: TodoItem) {
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [item.uid])
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [item.uid, item.uid + "-end"])
     }
 }
 

@@ -12,6 +12,8 @@ struct HomeView: View {
     @State private var search = ""
     @State private var filter: Category?
     @State private var sort = 0
+    @State private var byPriority = false
+    @State private var checking: Set<String> = []
     @State private var editing: TodoItem?
     @State private var showCategories = false
 
@@ -20,11 +22,13 @@ struct HomeView: View {
             (filter == nil || $0.category == filter) &&
             (search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) || $0.note.localizedCaseInsensitiveContains(search))
         }
-        switch sort {
-        case 1: return list.sorted { ($0.due ?? .distantFuture) < ($1.due ?? .distantFuture) }
-        case 2: return list.sorted { $0.priority > $1.priority }
-        default: return list
+        let byTime = list.sorted { ($0.due ?? .distantPast) > ($1.due ?? .distantPast) }
+        if byPriority {
+            return byTime.sorted {
+                $0.priority != $1.priority ? $0.priority > $1.priority : ($0.due ?? .distantPast) > ($1.due ?? .distantPast)
+            }
         }
+        return sort == 1 ? list : byTime
     }
 
     var body: some View {
@@ -34,7 +38,7 @@ struct HomeView: View {
                     Text("🌈 全部").tag(Category?.none)
                     ForEach(categories) { Text("\($0.emoji) \($0.name)").tag(Optional($0)) }
                 }
-                section("🌸 待完成", shown.filter { !$0.done }, movable: sort == 0 && filter == nil && search.isEmpty)
+                section("🌸 待完成", shown.filter { !$0.done }, movable: sort == 1 && !byPriority && filter == nil && search.isEmpty)
                 section("🎉 已完成", shown.filter { $0.done }, movable: false)
             }
             .scrollContentBackground(.hidden)
@@ -52,13 +56,27 @@ struct HomeView: View {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Menu {
                         Picker("排序", selection: $sort) {
-                            Text("手動").tag(0)
-                            Text("到期日").tag(1)
-                            Text("優先級").tag(2)
+                            Text("依時間（新到舊）").tag(0)
+                            Text("手動").tag(1)
                         }
                         Button("管理分類") { showCategories = true }
                     } label: { Image(systemName: "ellipsis.circle") }
-                    Button { editing = TodoItem() } label: { Image(systemName: "plus.circle.fill") }
+                    Button { withAnimation { byPriority.toggle() } } label: {
+                        Image(systemName: byPriority ? "flag.fill" : "flag")
+                    }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                Button { editing = TodoItem() } label: {
+                    Image(systemName: "plus.circle.fill").font(.system(size: 68))
+                        .background(Circle().fill(.white).padding(8))
+                }
+                .padding(.bottom, 8)
+                .frame(maxWidth: .infinity)
+            }
+            .task {
+                for item in items where item.due == nil {
+                    item.due = item.order > 1_000_000_000 ? Date(timeIntervalSince1970: item.order) : Date()
                 }
             }
             .sheet(item: $editing) { EditView(item: $0) }
@@ -84,30 +102,47 @@ struct HomeView: View {
     }
 
     private func row(_ item: TodoItem) -> some View {
-        HStack(spacing: 12) {
-            Button {
-                withAnimation { item.done.toggle() }
-                Reminder.update(item)
-            } label: {
-                Image(systemName: item.done ? "heart.fill" : "heart").font(.title2)
-            }
-            .buttonStyle(.borderless)
+        let checked = item.done || checking.contains(item.uid)
+        return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
+                if let start = item.due {
+                    Text(stamp(start) + (item.end.map { " ～ " + stamp($0) } ?? ""))
+                        .font(.caption.bold())
+                        .foregroundStyle(!item.done && (item.end ?? start) < Date() ? Color.red : Color.pink)
+                }
                 Text(item.title).strikethrough(item.done)
                 HStack {
                     Text(["🟢 低", "🟡 中", "🔴 高"][item.priority])
                     if let c = item.category { Text("\(c.emoji) \(c.name)") }
-                    if let due = item.due {
-                        Text(due, format: .dateTime.month().day().hour().minute())
-                            .foregroundStyle(!item.done && due < Date() ? Color.red : Color.secondary)
-                    }
                 }
                 .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
+            Button { toggle(item) } label: {
+                Image(systemName: checked ? "checkmark.circle.fill" : "circle").font(.title)
+            }
+            .buttonStyle(.borderless)
         }
         .contentShape(Rectangle())
         .onTapGesture { editing = item }
+    }
+
+    private func stamp(_ date: Date) -> String {
+        date.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute())
+    }
+
+    private func toggle(_ item: TodoItem) {
+        if item.done {
+            withAnimation { item.done = false }
+            Reminder.update(item)
+        } else if !checking.contains(item.uid) {
+            checking.insert(item.uid)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                withAnimation { item.done = true }
+                checking.remove(item.uid)
+                Reminder.update(item)
+            }
+        }
     }
 }
 
@@ -120,8 +155,9 @@ struct EditView: View {
     @State private var note = ""
     @State private var priority = 1
     @State private var category: Category?
-    @State private var hasDue = false
-    @State private var due = Date().addingTimeInterval(3600)
+    @State private var isPeriod = false
+    @State private var due = Date()
+    @State private var end = Date().addingTimeInterval(3600)
     @State private var remind = true
 
     var body: some View {
@@ -138,10 +174,17 @@ struct EditView: View {
                     Text("無").tag(Category?.none)
                     ForEach(categories) { Text("\($0.emoji) \($0.name)").tag(Optional($0)) }
                 }
-                Toggle("設定到期日", isOn: $hasDue)
-                if hasDue {
-                    DatePicker("到期時間", selection: $due)
-                    Toggle("到期時提醒我", isOn: $remind)
+                Section("執行時間") {
+                    Picker("類型", selection: $isPeriod) {
+                        Text("時間點").tag(false)
+                        Text("期間").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    DatePicker(isPeriod ? "開始" : "時間", selection: $due)
+                    if isPeriod {
+                        DatePicker("結束", selection: $end, in: due...)
+                    }
+                    Toggle("時間到提醒我", isOn: $remind)
                 }
             }
             .navigationTitle("待辦內容")
@@ -155,8 +198,9 @@ struct EditView: View {
             .onAppear {
                 guard !item.title.isEmpty else { return }
                 title = item.title; note = item.note; priority = item.priority
-                category = item.category; hasDue = item.due != nil
+                category = item.category; isPeriod = item.end != nil
                 due = item.due ?? due; remind = item.remind
+                end = item.end ?? due.addingTimeInterval(3600)
             }
         }
     }
@@ -166,8 +210,9 @@ struct EditView: View {
         if isNew { context.insert(item) }
         item.title = title; item.note = note; item.priority = priority
         item.category = category
-        item.due = hasDue ? due : nil
-        item.remind = hasDue && remind
+        item.due = due
+        item.end = isPeriod ? max(end, due) : nil
+        item.remind = remind
         Reminder.update(item)
         dismiss()
     }
