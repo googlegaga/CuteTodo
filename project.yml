@@ -8,17 +8,22 @@ targets:
     platform: iOS
     sources: [Sources]
     scheme: {}
+    info:
+      path: Support/Info.plist
+      properties:
+        CFBundleDisplayName: 皮皮待辦
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        NSMicrophoneUsageDescription: 用麥克風以語音新增待辦事項
+        NSSpeechRecognitionUsageDescription: 將語音轉成文字以建立待辦事項
+        NSCalendarsUsageDescription: 用來雙向同步待辦事項與行事曆
+        NSCalendarsFullAccessUsageDescription: 用來雙向同步待辦事項與行事曆
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.cutetodo
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.0"
-        GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: 皮皮待辦
-        INFOPLIST_KEY_UILaunchScreen_Generation: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        INFOPLIST_KEY_NSMicrophoneUsageDescription: 用麥克風以語音新增待辦事項
-        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: 將語音轉成文字以建立待辦事項
-        INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription: 用來雙向同步待辦事項與行事曆
         TARGETED_DEVICE_FAMILY: "1"
