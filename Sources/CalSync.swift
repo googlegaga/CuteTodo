@@ -150,11 +150,27 @@ struct CalendarSync: ViewModifier {
 
 struct CalendarSettings: View {
     @AppStorage("calIDs") private var calIDs = ""
+    @State private var status = "需要「完整取用」權限"
 
     var body: some View {
         Section("從這些行事曆帶入 App") {
             if !CalSync.allowed {
-                Text("請到 iPhone 設定允許「完整取用」行事曆")
+                Button("允許行事曆權限") {
+                    Task { @MainActor in
+                        if EKEventStore.authorizationStatus(for: .event) == .notDetermined {
+                            do {
+                                _ = try await CalSync.store.requestFullAccessToEvents()
+                                CalSync.store.reset()
+                                status = CalSync.allowed ? "已允許" : "尚未允許"
+                            } catch {
+                                status = "要求失敗：" + error.localizedDescription
+                            }
+                        } else if let url = URL(string: UIApplication.openSettingsURLString) {
+                            _ = await UIApplication.shared.open(url)
+                        }
+                    }
+                }
+                Text(status).font(.caption)
             }
             ForEach(CalSync.store.calendars(for: .event).filter(\.allowsContentModifications), id: \.calendarIdentifier) { cal in
                 Toggle(cal.title, isOn: Binding(
