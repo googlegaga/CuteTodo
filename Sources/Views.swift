@@ -18,6 +18,9 @@ struct HomeView: View {
     @State private var showCategories = false
     @State private var showVoice = false
     @State private var pending: TodoItem?
+    @State private var drafts: [Draft] = []
+    @State private var showConfirm = false
+    @State private var showSettings = false
     @State private var suggested: Category?
 
     private var shown: [TodoItem] {
@@ -63,6 +66,7 @@ struct HomeView: View {
                             Text("手動").tag(1)
                         }
                         Button("管理分類") { showCategories = true }
+                        Button("AI 設定") { showSettings = true }
                     } label: { Image(systemName: "ellipsis.circle") }
                     Button { withAnimation { byPriority.toggle() } } label: {
                         Image(systemName: byPriority ? "flag.fill" : "flag")
@@ -84,16 +88,23 @@ struct HomeView: View {
                 .padding(.bottom, 8)
                 .frame(maxWidth: .infinity)
             }
-            .sheet(isPresented: $showVoice, onDismiss: { editing = pending; pending = nil }) {
-                VoiceView { text in
-                    let draft = Parser.parse(text)
+            .sheet(isPresented: $showVoice, onDismiss: {
+                editing = pending
+                pending = nil
+                showConfirm = drafts.count > 1
+            }) {
+                VoiceView { result in
+                    drafts = result
+                    guard drafts.count == 1, let draft = drafts.first else { return }
                     let item = TodoItem()
                     item.title = draft.title; item.due = draft.start; item.end = draft.end
                     item.remind = draft.remind; item.priority = draft.priority
-                    suggested = categories.first { text.contains($0.name) }
+                    suggested = categories.first { draft.source.contains($0.name) }
                     pending = item
                 }
             }
+            .sheet(isPresented: $showConfirm, onDismiss: { drafts = [] }) { ConfirmView(drafts: drafts) }
+            .sheet(isPresented: $showSettings) { SettingsView() }
             .task {
                 for item in items where item.due == nil {
                     item.due = item.order > 1_000_000_000 ? Date(timeIntervalSince1970: item.order) : Date()

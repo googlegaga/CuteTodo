@@ -1,8 +1,12 @@
 import SwiftUI
+import SwiftData
 import Speech
 import AVFoundation
 
-struct Draft {
+struct Draft: Identifiable {
+    let id = UUID()
+    var day: Date? = nil
+    var source: String = ""
     var title: String
     var start: Date
     var end: Date?
@@ -39,7 +43,34 @@ enum Parser {
         return text
     }
 
-    static func parse(_ input: String, now: Date = Date()) -> Draft {
+    static func parseAll(_ input: String) -> [Draft] {
+        var text = digits(input)
+        for (a, b) in [("今晚", "今天晚上"), ("明晚", "明天晚上"), ("今早", "今天早上"), ("明早", "明天早上")] {
+            text = text.replacingOccurrences(of: a, with: b)
+        }
+        let day = "(?:大後天|後天|明天|今天|\\d{1,2}\\s*月\\s*\\d{1,2}\\s*[日號]?|下?個?(?:週|周|星期|禮拜)[一二三四五六日天1-6])"
+        let clock = "(?:(?:凌晨|清晨|早上|上午|中午|下午|傍晚|晚上)?\\s*\\d{1,2}\\s*(?:點|:|：)\\s*(?:半|\\d{1,2}分?)?)"
+        let relative = "(?:(?:半|\\d+)\\s*(?:分鐘|個半小時|個小時|小時|天)(?:之後|以後|後))"
+        let part = "(?:\(day)|\(relative)|\(clock))"
+        let group = "(\(part)(?:\\s*的?\\s*(?:到|至|～|~|-)?\\s*\(part))*)"
+        text = text.replacingOccurrences(of: group, with: "\n$1", options: .regularExpression)
+        text = text.replacingOccurrences(of: "然後|接著|再來|還有|另外|。|；", with: "\n", options: .regularExpression)
+
+        var drafts: [Draft] = []
+        var lastDay: Date?
+        for line in text.components(separatedBy: "\n") {
+            let segment = line.trimmingCharacters(in: CharacterSet(charactersIn: " ，,、"))
+            if segment.isEmpty || ["我", "那", "請", "跟"].contains(segment) { continue }
+            var draft = parse(segment, baseDay: lastDay)
+            if draft.title == "未命名事項" && draft.day == nil && !draft.remind { continue }
+            draft.source = segment
+            lastDay = draft.day ?? lastDay
+            drafts.append(draft)
+        }
+        return drafts
+    }
+
+    static func parse(_ input: String, baseDay: Date? = nil, now: Date = Date()) -> Draft {
         let cal = Calendar.current
         var text = digits(input)
         for (a, b) in [("今晚", "今天晚上"), ("明晚", "明天晚上"), ("今早", "今天早上"), ("明早", "明天早上")] {
@@ -72,11 +103,12 @@ enum Parser {
             let offset = ["今天": 0, "明天": 1, "後天": 2, "大後天": 3][g[0]] ?? 0
             day = cal.date(byAdding: .day, value: offset, to: today)
         }
+        day = day ?? baseDay
 
         let t = "(凌晨|清晨|早上|上午|中午|下午|傍晚|晚上)?\\s*(\\d{1,2})\\s*(?:點|:|：)\\s*(半|\\d{1,2})?\\s*分?"
         guard let g = take(t + "(?:\\s*(?:到|至|～|~|-)\\s*" + t + ")?", &text) else {
             let start = day.flatMap { cal.date(bySettingHour: 9, minute: 0, second: 0, of: $0) } ?? now
-            return Draft(title: clean(text), start: start, end: nil, remind: day != nil, priority: priority)
+            return Draft(day: day, title: clean(text), start: start, end: nil, remind: day != nil, priority: priority)
         }
 
         func time(_ period: String, _ hour: String, _ minute: String, on base: Date) -> Date {
@@ -99,7 +131,7 @@ enum Parser {
             while e <= start { e = e.addingTimeInterval(43200) }
             end = e
         }
-        return Draft(title: clean(text), start: start, end: end, remind: true, priority: priority)
+        return Draft(day: cal.startOfDay(for: start), title: clean(text), start: start, end: end, remind: true, priority: priority)
     }
 
     static func clean(_ input: String) -> String {
@@ -172,25 +204,107 @@ final class Recorder: ObservableObject {
 struct VoiceView: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var recorder = Recorder()
-    let onDone: (String) -> Void
+    @Query private var categories: [Category]
+    @AppStorage("geminiKey") private var key = ""
+    @AppStorage("geminiModel") private var model = Gemini.defaultModel
+    @State private var work: Task<Void, Never>?
+    @State private var busy = false
+    @State private var error = ""
+    let onDone: ([Draft]) -> Void
 
     var body: some View {
         VStack(spacing: 20) {
             Image(systemName: "waveform").font(.system(size: 50)).foregroundStyle(.pink)
             Text(recorder.text.isEmpty ? recorder.message : recorder.text).font(.title3)
-            Text("例如：明天下午3點到4點開會").font(.caption).foregroundStyle(.secondary)
-            Button("說完了") {
-                recorder.stop()
-                onDone(recorder.text)
-                dismiss()
+            if busy {
+                ProgressView("AI 整理中…")
+            } else {
+                Text(key.isEmpty ? "尚未設定 AI 金鑰，使用關鍵字判斷" : "想到什麼就直接說")
+                    .font(.caption).foregroundStyle(.secondary)
+                if !error.isEmpty {
+                    Text(error).foregroundStyle(.red)
+                    Button("改用關鍵字判斷") { finish(Parser.parseAll(recorder.text)) }
+                }
+                Button(error.isEmpty ? "說完了" : "重試 AI", action: submit)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(recorder.text.isEmpty)
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(recorder.text.isEmpty)
             Button("取消") { dismiss() }
         }
         .padding()
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
         .onAppear { recorder.start() }
-        .onDisappear { recorder.stop() }
+        .onDisappear { recorder.stop(); work?.cancel() }
+    }
+
+    private func submit() {
+        recorder.stop()
+        guard !key.isEmpty else { return finish(Parser.parseAll(recorder.text)) }
+        busy = true
+        error = ""
+        work = Task { @MainActor in
+            do {
+                let drafts = try await Gemini.parse(recorder.text, key: key, model: model, categories: categories.map(\.name))
+                if !Task.isCancelled { finish(drafts) }
+            } catch let failure as Gemini.Failure {
+                self.error = failure.message
+            } catch {
+                self.error = "無法取得 AI 結果，請檢查網路"
+            }
+            busy = false
+        }
+    }
+
+    private func finish(_ drafts: [Draft]) {
+        onDone(drafts)
+        dismiss()
+    }
+}
+
+struct ConfirmView: View {
+    @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
+    @Query private var categories: [Category]
+    @State var drafts: [Draft]
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach($drafts) { $draft in
+                    VStack(alignment: .leading) {
+                        DatePicker("開始", selection: $draft.start)
+                        if let end = draft.end {
+                            Text("結束：" + end.formatted(.dateTime.month().day().hour().minute()))
+                                .font(.caption)
+                        }
+                        TextField("事項", text: $draft.title).font(.headline)
+                    }
+                }
+                .onDelete { drafts.remove(atOffsets: $0) }
+            }
+            .navigationTitle("確認行程（左滑刪除）")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("全部儲存", action: save).disabled(drafts.isEmpty)
+                }
+            }
+        }
+    }
+
+    private func save() {
+        for draft in drafts {
+            let item = TodoItem()
+            context.insert(item)
+            item.title = draft.title
+            item.due = draft.start
+            item.end = draft.end.map { max($0, draft.start) }
+            item.remind = draft.remind
+            item.priority = draft.priority
+            item.category = categories.first { draft.source.contains($0.name) }
+            Reminder.update(item)
+        }
+        dismiss()
     }
 }
