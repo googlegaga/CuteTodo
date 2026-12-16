@@ -160,7 +160,6 @@ struct CalendarSync: ViewModifier {
         guard let item = deleting else { return }
         deleting = nil
         if let id = item.eventID {
-            CalSync.ignored.append(id)
             item.sync = false
             if both, let event = CalSync.store.event(withIdentifier: id) {
                 try? CalSync.store.remove(event, span: .thisEvent)
@@ -172,10 +171,7 @@ struct CalendarSync: ViewModifier {
     // 等確認視窗關閉後再刪除，避免畫面讀到已刪除的資料
     private func drop(_ gone: [TodoItem]) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            for item in gone where !item.isDeleted {
-                Reminder.cancel(item)
-                context.delete(item)
-            }
+            for item in gone { item.discard() }
             try? context.save()
         }
     }
@@ -286,8 +282,8 @@ struct PickView: View {
                   CalSync.picked.contains(event.calendar.calendarIdentifier),
                   event.calendar.calendarIdentifier != target,
                   !chosen.contains(event.title ?? "") else { continue }
-            Reminder.cancel(item)
-            context.delete(item)
+            item.eventID = nil
+            item.discard()
         }
         try? context.save()
     }

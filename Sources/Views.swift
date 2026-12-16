@@ -27,6 +27,7 @@ struct HomeView: View {
 
     private var shown: [TodoItem] {
         let list = items.filter {
+            !$0.trashed &&
             (filter == nil || $0.category == filter) &&
             (search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) || $0.note.localizedCaseInsensitiveContains(search))
         }
@@ -52,7 +53,7 @@ struct HomeView: View {
             .scrollContentBackground(.hidden)
             .background(cream)
             .overlay {
-                if items.isEmpty {
+                if items.allSatisfy(\.trashed) {
                     ContentUnavailableView("還沒有待辦 🐣", systemImage: "heart", description: Text("按右上角 ＋ 新增"))
                         .allowsHitTesting(false)
                 }
@@ -123,17 +124,16 @@ struct HomeView: View {
 
     private func section(_ title: String, _ list: [TodoItem], movable: Bool) -> some View {
         Section(title) {
-            ForEach(list) { item in row(item) }
-                .onDelete { offsets in
-                    for i in offsets {
-                        if list[i].sync && list[i].eventID != nil {
-                            deleting = list[i]
-                        } else {
-                            Reminder.cancel(list[i])
-                            context.delete(list[i])
+            ForEach(list) { item in
+                row(item)
+                    .swipeActions {
+                        Button("刪除") {
+                            if item.sync && item.eventID != nil { deleting = item }
+                            else { item.discard() }
                         }
+                        .tint(.red)
                     }
-                }
+            }
                 .onMove(perform: movable ? { from, to in
                     var moved = list
                     moved.move(fromOffsets: from, toOffset: to)

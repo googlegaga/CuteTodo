@@ -21,9 +21,19 @@ import UserNotifications
     var order: Double = Date().timeIntervalSince1970
     var category: Category?
     var sync: Bool = false
+    var trashed: Bool = false
     var eventID: String?
     var snapshot: String = ""
     init() { sync = true }
+
+    // 只做標記並隱藏，下次啟動才真正刪除
+    func discard() {
+        Reminder.cancel(self)
+        if let eventID { CalSync.ignored.append(eventID) }
+        sync = false
+        remind = false
+        trashed = true
+    }
 }
 
 enum Reminder {
@@ -76,10 +86,21 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
 @main struct CuteTodoApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var delegate
+    private let container: ModelContainer
+
+    init() {
+        container = try! ModelContainer(for: TodoItem.self, Category.self)
+        let context = ModelContext(container)
+        for item in (try? context.fetch(FetchDescriptor<TodoItem>())) ?? [] where item.trashed {
+            context.delete(item)
+        }
+        try? context.save()
+    }
+
     var body: some Scene {
         WindowGroup {
             HomeView().tint(.pink).fontDesign(.rounded)
         }
-        .modelContainer(for: [TodoItem.self, Category.self])
+        .modelContainer(container)
     }
 }
