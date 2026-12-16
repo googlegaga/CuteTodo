@@ -74,6 +74,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                CalendarSettings()
                 Section("Gemini API 金鑰") {
                     SecureField("在這裡貼上金鑰", text: $key)
                         .textInputAutocapitalization(.never)

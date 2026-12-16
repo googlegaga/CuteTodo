@@ -7,6 +7,7 @@ let cream = Color(UIColor { $0.userInterfaceStyle == .dark
 
 struct HomeView: View {
     @Environment(\.modelContext) private var context
+    @Environment(\.scenePhase) private var phase
     @Query(sort: \TodoItem.order) private var items: [TodoItem]
     @Query(sort: \Category.name) private var categories: [Category]
     @State private var search = ""
@@ -21,6 +22,7 @@ struct HomeView: View {
     @State private var drafts: [Draft] = []
     @State private var showConfirm = false
     @State private var showSettings = false
+    @State private var deleting: TodoItem?
     @State private var suggested: Category?
 
     private var shown: [TodoItem] {
@@ -55,7 +57,7 @@ struct HomeView: View {
                         .allowsHitTesting(false)
                 }
             }
-            .navigationTitle("萌萌待辦")
+            .navigationTitle("皮皮待辦")
             .searchable(text: $search, prompt: "搜尋待辦")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { EditButton() }
@@ -66,7 +68,7 @@ struct HomeView: View {
                             Text("手動").tag(1)
                         }
                         Button("管理分類") { showCategories = true }
-                        Button("AI 設定") { showSettings = true }
+                        Button("設定") { showSettings = true }
                     } label: { Image(systemName: "ellipsis.circle") }
                     Button { withAnimation { byPriority.toggle() } } label: {
                         Image(systemName: byPriority ? "flag.fill" : "flag")
@@ -105,6 +107,10 @@ struct HomeView: View {
             }
             .sheet(isPresented: $showConfirm, onDismiss: { drafts = [] }) { ConfirmView(drafts: drafts) }
             .sheet(isPresented: $showSettings) { SettingsView() }
+            .onChange(of: phase) { _, now in
+                if now == .active { items.forEach(Reminder.update) }
+            }
+            .modifier(CalendarSync(items: items, deleting: $deleting))
             .task {
                 for item in items where item.due == nil {
                     item.due = item.order > 1_000_000_000 ? Date(timeIntervalSince1970: item.order) : Date()
@@ -120,8 +126,12 @@ struct HomeView: View {
             ForEach(list) { item in row(item) }
                 .onDelete { offsets in
                     for i in offsets {
-                        Reminder.cancel(list[i])
-                        context.delete(list[i])
+                        if list[i].sync && list[i].eventID != nil {
+                            deleting = list[i]
+                        } else {
+                            Reminder.cancel(list[i])
+                            context.delete(list[i])
+                        }
                     }
                 }
                 .onMove(perform: movable ? { from, to in
@@ -191,6 +201,7 @@ struct EditView: View {
     @State private var due = Date()
     @State private var end = Date().addingTimeInterval(3600)
     @State private var remind = true
+    @State private var sync = true
 
     var body: some View {
         NavigationStack {
@@ -206,6 +217,7 @@ struct EditView: View {
                     Text("無").tag(Category?.none)
                     ForEach(categories) { Text("\($0.emoji) \($0.name)").tag(Optional($0)) }
                 }
+                Toggle("同步到行事曆", isOn: $sync)
                 Section("執行時間") {
                     Picker("類型", selection: $isPeriod) {
                         Text("時間點").tag(false)
@@ -231,7 +243,7 @@ struct EditView: View {
                 guard !item.title.isEmpty else { return }
                 title = item.title; note = item.note; priority = item.priority
                 category = item.modelContext == nil ? suggested : item.category; isPeriod = item.end != nil
-                due = item.due ?? due; remind = item.remind
+                due = item.due ?? due; remind = item.remind; sync = item.sync
                 end = item.end ?? due.addingTimeInterval(3600)
             }
         }
@@ -245,6 +257,7 @@ struct EditView: View {
         item.due = due
         item.end = isPeriod ? max(end, due) : nil
         item.remind = remind
+        item.sync = sync
         Reminder.update(item)
         dismiss()
     }

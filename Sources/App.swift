@@ -20,7 +20,10 @@ import UserNotifications
     var priority: Int = 1
     var order: Double = Date().timeIntervalSince1970
     var category: Category?
-    init() {}
+    var sync: Bool = false
+    var eventID: String?
+    var snapshot: String = ""
+    init() { sync = true }
 }
 
 enum Reminder {
