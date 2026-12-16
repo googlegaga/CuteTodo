@@ -11,6 +11,45 @@ enum CalSync {
         set { UserDefaults.standard.set(newValue, forKey: "ignored") }
     }
 
+    // 按鈕觸發：把勾選的事項帶入，重複的覆蓋
+    static func importNow(_ context: ModelContext) -> String {
+        let items = (try? context.fetch(FetchDescriptor<TodoItem>())) ?? []
+        let chosen = Set(titles)
+        var seen = Set<String>()
+        var added = 0, updated = 0
+        for event in candidates() where chosen.contains(event.title ?? "") {
+            guard let id = event.eventIdentifier else { continue }
+            var title = event.title ?? ""
+            if title.hasPrefix("✅ ") { title.removeFirst(2) }
+            let minute = Int(event.startDate.timeIntervalSince1970 / 60)
+            guard seen.insert("\(title)|\(minute)").inserted else { continue }
+            let match = items.first { !$0.trashed && $0.eventID == id }
+                ?? items.first { item in
+                    !item.trashed && item.title == title
+                        && item.due.map { Int($0.timeIntervalSince1970 / 60) } == minute
+                }
+                ?? items.first { $0.trashed && $0.eventID == id }
+            let item: TodoItem
+            if let match {
+                item = match
+                if match.trashed { added += 1 } else { updated += 1 }
+                item.trashed = false
+            } else {
+                item = TodoItem()
+                context.insert(item)
+                item.remind = false
+                added += 1
+            }
+            ignored.removeAll { $0 == id }
+            item.eventID = id
+            item.sync = true
+            apply(event, to: item)
+            if item.done { write(item, to: event) }
+        }
+        try? context.save()
+        return "新增 \(added) 筆、覆蓋 \(updated) 筆"
+    }
+
     static var titles: [String] {
         get { UserDefaults.standard.stringArray(forKey: "calTitles") ?? [] }
         set { UserDefaults.standard.set(newValue, forKey: "calTitles") }
@@ -89,11 +128,15 @@ enum CalSync {
         for item in items where item.sync {
             if let id = item.eventID {
                 guard let event = store.event(withIdentifier: id) else { missing.append(item); continue }
-                let (title, start, end, note) = read(event, hadEnd: item.end != nil)
-                if sig(title, start, end, note, item.done) != sig(item.title, item.due, item.end, item.note, item.done),
-                   sig(title, start, end, note, false).dropLast(5) != item.snapshot.split(separator: "|", omittingEmptySubsequences: false).dropLast().joined(separator: "|") + "|" {
-                    apply(event, to: item)
-                } else if sig(item) != item.snapshot {
+                guard sig(item) != item.snapshot else { continue }
+                if sig(item).split(separator: "|", omittingEmptySubsequences: false).dropLast()
+                    == item.snapshot.split(separator: "|", omittingEmptySubsequences: false).dropLast() {
+                    // 只改完成狀態：僅更新標記，不蓋掉行事曆的時間
+                    var title = event.title ?? ""
+                    if title.hasPrefix("✅ ") { title.removeFirst(2) }
+                    event.title = (item.done ? "✅ " : "") + title
+                    if (try? store.save(event, span: .thisEvent)) != nil { item.snapshot = sig(item) }
+                } else {
                     write(item, to: event)
                 }
             } else if let calendar = target() {
@@ -101,16 +144,6 @@ enum CalSync {
                 event.calendar = calendar
                 write(item, to: event)
             }
-        }
-        let known = Set(items.compactMap(\.eventID) + ignored)
-        let chosen = Set(titles)
-        for event in candidates() where chosen.contains(event.title ?? "") {
-            guard let id = event.eventIdentifier, !known.contains(id) else { continue }
-            let item = TodoItem()
-            context.insert(item)
-            item.eventID = id
-            item.remind = false
-            apply(event, to: item)
         }
         return missing
     }
@@ -247,6 +280,7 @@ struct PickView: View {
     @AppStorage("calRev") private var rev = 0
     @State private var chosen = Set(CalSync.titles)
     @State private var confirm = false
+    @State private var result = ""
 
     var body: some View {
         let groups = Dictionary(grouping: CalSync.candidates()) { $0.title ?? "" }
@@ -264,6 +298,12 @@ struct PickView: View {
                             rev += 1
                         }))
                 }
+            }
+            Section {
+                Button("立即同步") { result = CalSync.importNow(context) }
+                    .font(.headline)
+                    .disabled(chosen.isEmpty)
+                if !result.isEmpty { Text(result).font(.caption) }
             }
             Button("移除未勾選的已帶入事項", role: .destructive) { confirm = true }
         }
