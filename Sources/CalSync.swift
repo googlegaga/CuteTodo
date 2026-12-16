@@ -11,6 +11,28 @@ enum CalSync {
         set { UserDefaults.standard.set(newValue, forKey: "ignored") }
     }
 
+    static var titles: [String] {
+        get { UserDefaults.standard.stringArray(forKey: "calTitles") ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: "calTitles") }
+    }
+
+    // 依日期範圍列出可帶入的行程
+    static func candidates() -> [EKEvent] {
+        let calendars = picked.compactMap { store.calendar(withIdentifier: $0) }
+        guard allowed, !calendars.isEmpty else { return [] }
+        let d = UserDefaults.standard
+        let today = Calendar.current.startOfDay(for: Date())
+        var from = today.addingTimeInterval(-Double(d.object(forKey: "calPast") as? Int ?? 0) * 86400)
+        var to = today.addingTimeInterval(Double((d.object(forKey: "calDays") as? Int ?? 30) + 1) * 86400)
+        if d.bool(forKey: "calCustom") {
+            from = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: d.double(forKey: "calFrom")))
+            to = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: d.double(forKey: "calTo"))).addingTimeInterval(86400)
+        }
+        guard from < to else { return [] }
+        let range = store.predicateForEvents(withStart: from, end: to, calendars: calendars)
+        return store.events(matching: range).filter { !$0.isAllDay && !$0.hasRecurrenceRules }
+    }
+
     static func target() -> EKCalendar? {
         if let id = UserDefaults.standard.string(forKey: "target"), let cal = store.calendar(withIdentifier: id) { return cal }
         let fallback = store.defaultCalendarForNewEvents
@@ -80,12 +102,9 @@ enum CalSync {
                 write(item, to: event)
             }
         }
-        let calendars = picked.compactMap { store.calendar(withIdentifier: $0) }
-        guard !calendars.isEmpty else { return missing }
-        let range = store.predicateForEvents(withStart: Date().addingTimeInterval(-7 * 86400),
-                                             end: Date().addingTimeInterval(90 * 86400), calendars: calendars)
         let known = Set(items.compactMap(\.eventID) + ignored)
-        for event in store.events(matching: range) where !event.isAllDay && !event.hasRecurrenceRules {
+        let chosen = Set(titles)
+        for event in candidates() where chosen.contains(event.title ?? "") {
             guard let id = event.eventIdentifier, !known.contains(id) else { continue }
             let item = TodoItem()
             context.insert(item)
@@ -100,7 +119,7 @@ enum CalSync {
 struct CalendarSync: ViewModifier {
     @Environment(\.modelContext) private var context
     @Environment(\.scenePhase) private var phase
-    @AppStorage("calIDs") private var calIDs = ""
+    @AppStorage("calRev") private var rev = 0
     let items: [TodoItem]
     @Binding var deleting: TodoItem?
     @State private var missing: [TodoItem] = []
@@ -112,7 +131,7 @@ struct CalendarSync: ViewModifier {
                 sync()
             }
             .onChange(of: phase) { _, now in if now == .active { sync() } }
-            .onChange(of: calIDs) { sync() }
+            .onChange(of: rev) { sync() }
             .onChange(of: items.map { "\($0.sync)|" + CalSync.sig($0) }) { sync() }
             .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged).receive(on: RunLoop.main)) { _ in sync() }
             .alert("行事曆刪除了 \(missing.count) 筆行程", isPresented: Binding(get: { !missing.isEmpty }, set: { _ in })) {
@@ -150,9 +169,36 @@ struct CalendarSync: ViewModifier {
 
 struct CalendarSettings: View {
     @AppStorage("calIDs") private var calIDs = ""
+    @AppStorage("calRev") private var rev = 0
+    @AppStorage("calPast") private var past = 0
+    @AppStorage("calDays") private var days = 30
+    @AppStorage("calCustom") private var custom = false
+    @AppStorage("calFrom") private var from = Date().timeIntervalSince1970
+    @AppStorage("calTo") private var to = Date().timeIntervalSince1970 + 30 * 86400
     @State private var status = "需要「完整取用」權限"
 
+    private func date(_ value: Binding<Double>) -> Binding<Date> {
+        Binding(get: { Date(timeIntervalSince1970: value.wrappedValue) },
+                set: { value.wrappedValue = $0.timeIntervalSince1970 })
+    }
+
     var body: some View {
+        Section("帶入日期") {
+            Toggle("自訂起訖日期", isOn: $custom)
+            if custom {
+                DatePicker("從", selection: date($from), displayedComponents: .date)
+                DatePicker("到", selection: date($to), displayedComponents: .date)
+            } else {
+                Picker("過去", selection: $past) {
+                    ForEach([0, 7, 30], id: \.self) { Text($0 == 0 ? "不帶入" : "\($0) 天") }
+                }
+                Picker("未來", selection: $days) {
+                    ForEach([0, 7, 14, 30, 90], id: \.self) { Text($0 == 0 ? "只有今天" : "\($0) 天") }
+                }
+            }
+            NavigationLink("選擇要帶入的事項") { PickView() }
+        }
+        .onChange(of: [Double(past), Double(days), custom ? 1 : 0, from, to]) { rev += 1 }
         Section("從這些行事曆帶入 App") {
             if !CalSync.allowed {
                 Button("允許行事曆權限") {
@@ -179,8 +225,55 @@ struct CalendarSettings: View {
                         var ids = CalSync.picked.filter { $0 != cal.calendarIdentifier }
                         if on { ids.append(cal.calendarIdentifier) }
                         calIDs = ids.joined(separator: ",")
+                        rev += 1
                     }))
             }
+        }
+    }
+}
+
+struct PickView: View {
+    @Environment(\.modelContext) private var context
+    @AppStorage("calRev") private var rev = 0
+    @State private var chosen = Set(CalSync.titles)
+    @State private var confirm = false
+
+    var body: some View {
+        let groups = Dictionary(grouping: CalSync.candidates()) { $0.title ?? "" }
+        List {
+            Section("打勾的才帶入（依名稱合併）") {
+                if groups.isEmpty {
+                    Text("沒有行程，請先勾選行事曆並確認日期範圍")
+                }
+                ForEach(groups.keys.sorted(), id: \.self) { title in
+                    Toggle("\(title)（\(groups[title]?.count ?? 0) 筆）", isOn: Binding(
+                        get: { chosen.contains(title) },
+                        set: { on in
+                            if on { chosen.insert(title) } else { chosen.remove(title) }
+                            CalSync.titles = Array(chosen)
+                            rev += 1
+                        }))
+                }
+            }
+            Button("移除未勾選的已帶入事項", role: .destructive) { confirm = true }
+        }
+        .navigationTitle("選擇事項")
+        .alert("只從 App 移除，行事曆不受影響", isPresented: $confirm) {
+            Button("移除", role: .destructive, action: clean)
+            Button("取消", role: .cancel) {}
+        }
+    }
+
+    private func clean() {
+        let items = (try? context.fetch(FetchDescriptor<TodoItem>())) ?? []
+        let target = UserDefaults.standard.string(forKey: "target")
+        for item in items {
+            guard let id = item.eventID, let event = CalSync.store.event(withIdentifier: id),
+                  CalSync.picked.contains(event.calendar.calendarIdentifier),
+                  event.calendar.calendarIdentifier != target,
+                  !chosen.contains(event.title ?? "") else { continue }
+            Reminder.cancel(item)
+            context.delete(item)
         }
     }
 }
