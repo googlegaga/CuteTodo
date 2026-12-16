@@ -1,0 +1,20 @@
+name: Build IPA
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen && xcodegen generate
+      - run: >
+          xcodebuild -project CuteTodo.xcodeproj -scheme CuteTodo -configuration Release
+          -destination 'generic/platform=iOS' -derivedDataPath build
+          CODE_SIGNING_ALLOWED=NO build
+      - run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/CuteTodo.app Payload/
+          zip -qry CuteTodo-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CuteTodo-IPA
+          path: CuteTodo-unsigned.ipa
