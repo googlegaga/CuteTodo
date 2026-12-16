@@ -16,6 +16,9 @@ struct HomeView: View {
     @State private var checking: Set<String> = []
     @State private var editing: TodoItem?
     @State private var showCategories = false
+    @State private var showVoice = false
+    @State private var pending: TodoItem?
+    @State private var suggested: Category?
 
     private var shown: [TodoItem] {
         let list = items.filter {
@@ -67,19 +70,36 @@ struct HomeView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                Button { editing = TodoItem() } label: {
-                    Image(systemName: "plus.circle.fill").font(.system(size: 68))
-                        .background(Circle().fill(.white).padding(8))
+                HStack(spacing: 28) {
+                    Color.clear.frame(width: 56, height: 56)
+                    Button { suggested = nil; editing = TodoItem() } label: {
+                        Image(systemName: "plus.circle.fill").font(.system(size: 68))
+                            .background(Circle().fill(.white).padding(8))
+                    }
+                    Button { showVoice = true } label: {
+                        Image(systemName: "mic.fill").font(.title2).foregroundStyle(.white)
+                            .frame(width: 56, height: 56).background(Circle().fill(.pink))
+                    }
                 }
                 .padding(.bottom, 8)
                 .frame(maxWidth: .infinity)
+            }
+            .sheet(isPresented: $showVoice, onDismiss: { editing = pending; pending = nil }) {
+                VoiceView { text in
+                    let draft = Parser.parse(text)
+                    let item = TodoItem()
+                    item.title = draft.title; item.due = draft.start; item.end = draft.end
+                    item.remind = draft.remind; item.priority = draft.priority
+                    suggested = categories.first { text.contains($0.name) }
+                    pending = item
+                }
             }
             .task {
                 for item in items where item.due == nil {
                     item.due = item.order > 1_000_000_000 ? Date(timeIntervalSince1970: item.order) : Date()
                 }
             }
-            .sheet(item: $editing) { EditView(item: $0) }
+            .sheet(item: $editing) { EditView(item: $0, suggested: suggested) }
             .sheet(isPresented: $showCategories, onDismiss: { filter = nil }) { CategoryView() }
         }
     }
@@ -151,6 +171,7 @@ struct EditView: View {
     @Environment(\.dismiss) private var dismiss
     @Query(sort: \Category.name) private var categories: [Category]
     let item: TodoItem
+    var suggested: Category?
     @State private var title = ""
     @State private var note = ""
     @State private var priority = 1
@@ -198,7 +219,7 @@ struct EditView: View {
             .onAppear {
                 guard !item.title.isEmpty else { return }
                 title = item.title; note = item.note; priority = item.priority
-                category = item.category; isPeriod = item.end != nil
+                category = item.modelContext == nil ? suggested : item.category; isPeriod = item.end != nil
                 due = item.due ?? due; remind = item.remind
                 end = item.end ?? due.addingTimeInterval(3600)
             }
@@ -206,7 +227,7 @@ struct EditView: View {
     }
 
     private func save() {
-        let isNew = item.title.isEmpty
+        let isNew = item.modelContext == nil
         if isNew { context.insert(item) }
         item.title = title; item.note = note; item.priority = priority
         item.category = category
