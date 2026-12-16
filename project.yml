@@ -15,9 +15,10 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.0"
         GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: 萌萌待辦
+        INFOPLIST_KEY_CFBundleDisplayName: 皮皮待辦
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_NSMicrophoneUsageDescription: 用麥克風以語音新增待辦事項
         INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: 將語音轉成文字以建立待辦事項
+        INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription: 用來雙向同步待辦事項與行事曆
         TARGETED_DEVICE_FAMILY: "1"
